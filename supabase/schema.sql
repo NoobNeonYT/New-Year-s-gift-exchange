@@ -1,51 +1,60 @@
 -- ============================================================================
--- จับฉลากของขวัญปีใหม่ (Zero-Knowledge Secret Santa) — Supabase Schema
+-- จับฉลากของขวัญปีใหม่ (Secret Santa) — Simple & Zero-Middleman Schema
 -- รันไฟล์นี้ทั้งหมดใน Supabase SQL Editor เพียงครั้งเดียว
+-- (หมายเหตุ: หากเคยรัน schema เวอร์ชันเก่าแล้ว ไฟล์นี้จะล้างตารางเดิมให้เป็นเวอร์ชันใหม่)
 -- ============================================================================
 
--- ต้องใช้ pgcrypto สำหรับฟังก์ชัน digest(..., 'sha256') ใน lock_room
 create extension if not exists pgcrypto;
+
+-- ล้างของเดิม (ถ้ามี) เพื่อให้รันซ้ำได้สะอาด
+drop function if exists public.view_my_gift(uuid, uuid, text);
+drop function if exists public.draw_my_gift(uuid, uuid, text);
+drop function if exists public.create_room_with_participants(text, text, text, text[]);
+drop function if exists public._generate_room_cycle(uuid);
+drop function if exists public.perform_draw(uuid, jsonb);
+drop function if exists public.lock_room(uuid, text);
+
+drop table if exists public.assignments cascade;
+drop table if exists public.participants cascade;
+drop table if exists public.rooms cascade;
 
 -- ----------------------------------------------------------------------------
 -- 1. Tables
 -- ----------------------------------------------------------------------------
 
-create table if not exists public.rooms (
+create table public.rooms (
   id uuid primary key default gen_random_uuid(),
   name text not null check (char_length(trim(name)) > 0 and char_length(name) <= 120),
   budget text not null default '' check (char_length(budget) <= 120),
-  exchange_date date,
   note text not null default '' check (char_length(note) <= 1000),
-  status text not null default 'open' check (status in ('open', 'locked', 'drawn')),
-  organizer_token_hash text not null check (char_length(organizer_token_hash) = 64),
-  created_at timestamptz not null default now(),
-  drawn_at timestamptz
+  status text not null default 'open' check (status in ('open', 'drawing', 'completed')),
+  created_at timestamptz not null default now()
 );
 
-create table if not exists public.participants (
+create table public.participants (
   id uuid primary key default gen_random_uuid(),
   room_id uuid not null references public.rooms(id) on delete cascade,
   display_name text not null check (char_length(trim(display_name)) > 0 and char_length(display_name) <= 80),
-  -- Public key (SPKI, base64) สำหรับให้คนกดสุ่มเข้ารหัสผลลัพธ์ส่งให้เจ้าของกุญแจ
-  public_key text not null check (char_length(public_key) > 0 and char_length(public_key) <= 4096),
-  -- Private key (PKCS#8) ที่ถูกเข้ารหัสด้วย AES-256-GCM จากรหัสผ่าน (PBKDF2 600k รอบ)
-  wrapped_private_key text not null check (char_length(wrapped_private_key) > 0 and char_length(wrapped_private_key) <= 8192),
-  salt text not null check (char_length(salt) > 0 and char_length(salt) <= 256),
-  iv text not null check (char_length(iv) > 0 and char_length(iv) <= 256),
   wishlist text not null default '' check (char_length(wishlist) <= 500),
+  has_drawn boolean not null default false,
+  drawn_at timestamptz,
   created_at timestamptz not null default now(),
   unique (room_id, display_name)
 );
 
-create table if not exists public.assignments (
+-- ตารางจับฉลากลับ: ปิดการอ่าน/เขียนตรงๆ จาก API 100% (เข้าถึงได้ผ่าน RPC เท่านั้น)
+-- เมื่อแต่ละคนกดสุ่มและตั้ง PIN 4 หลักแล้ว ระบบจะเข้ารหัสผลเก็บใน encrypted_result
+-- และล้าง recipient_id เป็น NULL ทันที เพื่อไม่ให้เหลือคู่จับฉลากแบบ plaintext
+create table public.assignments (
   giver_id uuid primary key references public.participants(id) on delete cascade,
   room_id uuid not null references public.rooms(id) on delete cascade,
-  -- Ciphertext แบบ hybrid envelope (RSA-OAEP + AES-256-GCM) ไม่มีข้อมูล plaintext ใดๆ
-  ciphertext text not null check (char_length(ciphertext) > 0 and char_length(ciphertext) <= 16384)
+  recipient_id uuid references public.participants(id) on delete set null,
+  pin_hash text,
+  encrypted_result text
 );
 
-create index if not exists idx_participants_room_id on public.participants(room_id);
-create index if not exists idx_assignments_room_id on public.assignments(room_id);
+create index idx_participants_room_id on public.participants(room_id);
+create index idx_assignments_room_id on public.assignments(room_id);
 
 -- ----------------------------------------------------------------------------
 -- 2. Row Level Security (RLS)
@@ -55,230 +64,319 @@ alter table public.rooms enable row level security;
 alter table public.participants enable row level security;
 alter table public.assignments enable row level security;
 
--- ลบ policy เก่าหากรันซ้ำ (idempotent)
-drop policy if exists "rooms_select_all" on public.rooms;
-drop policy if exists "rooms_insert_open" on public.rooms;
-drop policy if exists "participants_select_all" on public.participants;
-drop policy if exists "participants_insert_when_open" on public.participants;
-drop policy if exists "assignments_select_all" on public.assignments;
-
--- rooms: อ่านได้ทุกคน สร้างห้องใหม่ได้เฉพาะสถานะ 'open' เท่านั้น ห้าม UPDATE/DELETE ตรงๆ
+-- rooms: อ่านได้ทุกคน, สร้างห้องใหม่ได้เฉพาะสถานะ 'open', ห้ามแก้/ลบตรงๆ
 create policy "rooms_select_all"
-  on public.rooms
-  for select
+  on public.rooms for select
   to anon, authenticated
   using (true);
 
 create policy "rooms_insert_open"
-  on public.rooms
-  for insert
+  on public.rooms for insert
   to anon, authenticated
-  with check (status = 'open' and drawn_at is null);
+  with check (status = 'open');
 
--- participants: อ่านได้ทุกคน (ข้อมูลลับถูกเข้ารหัสแล้ว) เพิ่มคนได้เฉพาะตอนห้องยัง 'open' เท่านั้น
--- ห้าม UPDATE/DELETE ตรงๆ เพื่อป้องกันการแอบเปลี่ยนกุญแจหลังลงทะเบียนหรือหลังล็อกห้อง
+-- participants: อ่านได้ทุกคน, เพิ่ม/ลบรายชื่อได้เฉพาะตอนยังไม่มีใครกดสุ่ม (status = 'open')
 create policy "participants_select_all"
-  on public.participants
-  for select
+  on public.participants for select
   to anon, authenticated
   using (true);
 
 create policy "participants_insert_when_open"
-  on public.participants
-  for insert
+  on public.participants for insert
   to anon, authenticated
   with check (
-    exists (
-      select 1
-      from public.rooms r
-      where r.id = room_id
-        and r.status = 'open'
+    has_drawn = false
+    and drawn_at is null
+    and exists (
+      select 1 from public.rooms r
+      where r.id = room_id and r.status = 'open'
     )
   );
 
--- assignments: อ่านได้ทุกคน (ทุกแถวเป็น ciphertext) ห้าม INSERT/UPDATE/DELETE ตรงๆ
--- ต้องบันทึกผ่าน SECURITY DEFINER function perform_draw() เท่านั้น
-create policy "assignments_select_all"
-  on public.assignments
-  for select
+create policy "participants_delete_when_open"
+  on public.participants for delete
   to anon, authenticated
-  using (true);
+  using (
+    exists (
+      select 1 from public.rooms r
+      where r.id = room_id and r.status = 'open'
+    )
+  );
 
--- จำกัดสิทธิ์ระดับตารางเพิ่มเติม (defense in depth)
+-- assignments: ไม่มี policy เลย = ห้ามอ่าน/เขียนตรงๆ จาก API โดยเด็ดขาด!
 revoke update, delete on public.rooms from anon, authenticated;
-revoke update, delete on public.participants from anon, authenticated;
-revoke insert, update, delete on public.assignments from anon, authenticated;
-
--- หมายเหตุ: ไม่ควรให้ frontend เห็น organizer_token_hash แม้จะเป็น hash ก็ตาม
--- แต่เพื่อให้ select(*) ทำงานเรียบง่าย เราคงคอลัมน์นี้ไว้เป็น SHA-256 hash ของสุ่ม 32 ไบต์
--- ซึ่งไม่สามารถย้อนกลับเป็น token ดิบได้
+revoke update on public.participants from anon, authenticated;
+revoke all on public.assignments from anon, authenticated;
 
 -- ----------------------------------------------------------------------------
--- 3. SECURITY DEFINER RPC Functions
+-- 3. Internal Helper: สร้างลูปสุ่ม Sattolo's Algorithm ใน Postgres
+--    (ไม่ผ่านมนุษย์เป็นคนกลาง รับประกัน 100% ว่าไม่ซ้ำและไม่มีใครได้ตัวเอง)
 -- ----------------------------------------------------------------------------
 
--- ล็อกห้องลงทะเบียน: ต้องใช้ organizer_token ที่ตรงกับ hash ในห้อง และต้องมีผู้เข้าร่วม >= 3 คน
-create or replace function public.lock_room(
-  p_room_id uuid,
-  p_organizer_token text
+create or replace function public._generate_room_cycle(p_room_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_ids uuid[];
+  v_recipients uuid[];
+  v_n integer;
+  v_i integer;
+  v_j integer;
+  v_tmp uuid;
+  v_bytes bytea;
+  v_rand bigint;
+  v_limit bigint;
+begin
+  select array_agg(id order by id)
+    into v_ids
+  from public.participants
+  where room_id = p_room_id;
+
+  v_n := coalesce(array_length(v_ids, 1), 0);
+  if v_n < 3 then
+    raise exception 'ต้องมีผู้เข้าร่วมอย่างน้อย 3 คนจึงจะเริ่มสุ่มได้ (ปัจจุบันมี % คน)', v_n;
+  end if;
+
+  v_recipients := v_ids;
+
+  -- Sattolo's algorithm (1-indexed array): สับให้เป็นวงจรเดียว ไม่มีใครจับได้ตัวเอง
+  for v_i in reverse v_n..2 loop
+    v_limit := 4294967296 - (4294967296 % (v_i - 1));
+    loop
+      v_bytes := gen_random_bytes(4);
+      v_rand := (get_byte(v_bytes, 0)::bigint << 24)
+              + (get_byte(v_bytes, 1)::bigint << 16)
+              + (get_byte(v_bytes, 2)::bigint << 8)
+              +  get_byte(v_bytes, 3)::bigint;
+      exit when v_rand < v_limit;
+    end loop;
+
+    v_j := ((v_rand % (v_i - 1))::integer) + 1;
+    v_tmp := v_recipients[v_i];
+    v_recipients[v_i] := v_recipients[v_j];
+    v_recipients[v_j] := v_tmp;
+  end loop;
+
+  for v_i in 1..v_n loop
+    insert into public.assignments (giver_id, room_id, recipient_id)
+    values (v_ids[v_i], p_room_id, v_recipients[v_i]);
+  end loop;
+
+  update public.rooms
+  set status = 'drawing'
+  where id = p_room_id;
+end;
+$$;
+
+revoke all on function public._generate_room_cycle(uuid) from public, anon, authenticated;
+
+-- ----------------------------------------------------------------------------
+-- 4. Public RPC Functions
+-- ----------------------------------------------------------------------------
+
+-- สร้างห้องพร้อมเพิ่มรายชื่อทั้งหมดในครั้งเดียว
+create or replace function public.create_room_with_participants(
+  p_name text,
+  p_budget text default '',
+  p_note text default '',
+  p_names text[] default '{}'
 )
-returns public.rooms
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_room_id uuid;
+  v_raw_name text;
+  v_clean_name text;
+begin
+  if p_name is null or char_length(trim(p_name)) = 0 then
+    raise exception 'กรุณาตั้งชื่อห้อง';
+  end if;
+
+  insert into public.rooms (name, budget, note, status)
+  values (
+    left(trim(p_name), 120),
+    left(coalesce(trim(p_budget), ''), 120),
+    left(coalesce(trim(p_note), ''), 1000),
+    'open'
+  )
+  returning id into v_room_id;
+
+  if p_names is not null then
+    foreach v_raw_name in array p_names loop
+      v_clean_name := left(trim(coalesce(v_raw_name, '')), 80);
+      if char_length(v_clean_name) > 0 then
+        insert into public.participants (room_id, display_name)
+        values (v_room_id, v_clean_name)
+        on conflict (room_id, display_name) do nothing;
+      end if;
+    end loop;
+  end if;
+
+  return v_room_id;
+end;
+$$;
+
+-- กดสุ่มของขวัญด้วยตัวเอง: ตั้ง PIN 4 หลัก เพื่อล็อกผลของตัวเองแล้วล้างคู่ plaintext ทันที
+create or replace function public.draw_my_gift(
+  p_room_id uuid,
+  p_participant_id uuid,
+  p_pin text
+)
+returns jsonb
 language plpgsql
 security definer
 set search_path = public, extensions
 as $$
 declare
   v_room public.rooms;
-  v_token_hash text;
-  v_participant_count integer;
+  v_participant public.participants;
+  v_recipient_id uuid;
+  v_recipient public.participants;
+  v_payload jsonb;
+  v_remaining integer;
 begin
-  if p_organizer_token is null or char_length(trim(p_organizer_token)) = 0 then
-    raise exception 'ต้องระบุรหัสผู้สร้างห้อง (organizer token)';
+  if p_pin is null or p_pin !~ '^[0-9]{4}$' then
+    raise exception 'รหัส PIN ต้องเป็นตัวเลข 4 หลัก';
   end if;
 
-  -- ล็อกแถวห้องเพื่อป้องกัน race condition
+  -- ล็อกแถวห้องเพื่อป้องกัน race condition เมื่อหลายคนกดสุ่มพร้อมกัน
   select * into v_room
   from public.rooms
   where id = p_room_id
   for update;
 
   if not found then
-    raise exception 'ไม่พบห้องนี้';
+    raise exception 'ไม่พบห้องจับฉลากนี้';
   end if;
 
-  if v_room.status <> 'open' then
-    raise exception 'ห้องนี้ไม่ได้อยู่ในสถานะเปิดรับลงทะเบียน';
-  end if;
-
-  v_token_hash := encode(digest(p_organizer_token, 'sha256'), 'hex');
-  if v_token_hash <> v_room.organizer_token_hash then
-    raise exception 'รหัสผู้สร้างห้องไม่ถูกต้อง';
-  end if;
-
-  select count(*) into v_participant_count
+  select * into v_participant
   from public.participants
-  where room_id = p_room_id;
+  where id = p_participant_id
+    and room_id = p_room_id
+  for update;
 
-  if v_participant_count < 3 then
-    raise exception 'ต้องมีผู้เข้าร่วมอย่างน้อย 3 คนจึงจะล็อกห้องได้ (ปัจจุบันมี % คน)', v_participant_count;
+  if not found then
+    raise exception 'ไม่พบชื่อนี้ในห้อง';
   end if;
 
-  update public.rooms
-  set status = 'locked'
-  where id = p_room_id
-  returning * into v_room;
+  if v_participant.has_drawn then
+    raise exception 'ชื่อนี้กดสุ่มไปแล้ว กรุณาใช้รหัส PIN เพื่อเปิดดูผลแทน';
+  end if;
 
-  return v_room;
+  -- ถ้าเป็นคนแรกที่กดสุ่ม ระบบจะสร้างลูปสุ่มแบบไม่มีใครซ้ำให้อัตโนมัติทันที
+  if v_room.status = 'open' then
+    perform public._generate_room_cycle(p_room_id);
+  end if;
+
+  select recipient_id into v_recipient_id
+  from public.assignments
+  where giver_id = p_participant_id
+    and room_id = p_room_id
+  for update;
+
+  if v_recipient_id is null then
+    raise exception 'ไม่พบผลการจับฉลากสำหรับชื่อนี้';
+  end if;
+
+  select * into v_recipient
+  from public.participants
+  where id = v_recipient_id;
+
+  v_payload := jsonb_build_object(
+    'recipientName', v_recipient.display_name,
+    'recipientWishlist', coalesce(v_recipient.wishlist, '')
+  );
+
+  -- เข้ารหัสผลด้วย PIN 4 หลักของผู้ใช้ และล้าง recipient_id ทิ้งทันที
+  update public.assignments
+  set pin_hash = crypt(p_pin, gen_salt('bf', 8)),
+      encrypted_result = encode(pgp_sym_encrypt(v_payload::text, p_pin), 'base64'),
+      recipient_id = null
+  where giver_id = p_participant_id
+    and room_id = p_room_id;
+
+  update public.participants
+  set has_drawn = true,
+      drawn_at = now()
+  where id = p_participant_id;
+
+  -- ถ้าสุ่มครบทุกคนแล้ว เปลี่ยนสถานะห้องเป็น completed
+  select count(*) into v_remaining
+  from public.participants
+  where room_id = p_room_id
+    and has_drawn = false;
+
+  if v_remaining = 0 then
+    update public.rooms
+    set status = 'completed'
+    where id = p_room_id;
+  end if;
+
+  return v_payload;
 end;
 $$;
 
--- บันทึกผลการจับฉลากทั้งหมดแบบ Atomic (สุ่มได้ครั้งเดียว ห้ามสุ่มซ้ำ)
--- p_assignments รูปแบบ: [{ "giver_id": "<uuid>", "ciphertext": "<base64>" }, ...]
-create or replace function public.perform_draw(
+-- กลับมาเปิดดูผลจับฉลากของตัวเองอีกครั้งด้วย PIN 4 หลัก
+create or replace function public.view_my_gift(
   p_room_id uuid,
-  p_assignments jsonb
+  p_participant_id uuid,
+  p_pin text
 )
-returns public.rooms
+returns jsonb
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, extensions
 as $$
 declare
-  v_room public.rooms;
-  v_participant_count integer;
-  v_input_count integer;
-  v_distinct_givers integer;
-  v_matched_givers integer;
-  v_empty_ciphertexts integer;
-  v_existing_assignments integer;
+  v_has_drawn boolean;
+  v_pin_hash text;
+  v_encrypted text;
 begin
-  if p_assignments is null or jsonb_typeof(p_assignments) <> 'array' then
-    raise exception 'รูปแบบข้อมูลผลจับฉลากไม่ถูกต้อง';
+  if p_pin is null or p_pin !~ '^[0-9]{4}$' then
+    raise exception 'รหัส PIN ต้องเป็นตัวเลข 4 หลัก';
   end if;
 
-  -- ล็อกแถวห้องเพื่อรับประกันว่ากดสุ่มพร้อมกันสองคนจะสำเร็จได้เพียงคนเดียว
-  select * into v_room
-  from public.rooms
-  where id = p_room_id
-  for update;
+  select has_drawn into v_has_drawn
+  from public.participants
+  where id = p_participant_id
+    and room_id = p_room_id;
 
   if not found then
-    raise exception 'ไม่พบห้องนี้';
+    raise exception 'ไม่พบชื่อนี้ในห้อง';
   end if;
 
-  if v_room.status = 'drawn' or v_room.drawn_at is not null then
-    raise exception 'ห้องนี้ทำการจับฉลากไปแล้ว ไม่สามารถสุ่มซ้ำได้';
+  if not v_has_drawn then
+    raise exception 'ชื่อนี้ยังไม่ได้กดสุ่ม';
   end if;
 
-  if v_room.status <> 'locked' then
-    raise exception 'ต้องล็อกห้องก่อนจึงจะจับฉลากได้';
-  end if;
-
-  select count(*) into v_existing_assignments
+  select pin_hash, encrypted_result
+    into v_pin_hash, v_encrypted
   from public.assignments
-  where room_id = p_room_id;
+  where giver_id = p_participant_id
+    and room_id = p_room_id;
 
-  if v_existing_assignments > 0 then
-    raise exception 'ห้องนี้มีผลการจับฉลากอยู่แล้ว';
+  if v_pin_hash is null or v_encrypted is null then
+    raise exception 'ไม่พบข้อมูลผลจับฉลากที่เข้ารหัส';
   end if;
 
-  select count(*) into v_participant_count
-  from public.participants
-  where room_id = p_room_id;
-
-  if v_participant_count < 3 then
-    raise exception 'ต้องมีผู้เข้าร่วมอย่างน้อย 3 คนจึงจะจับฉลากได้';
+  if crypt(p_pin, v_pin_hash) <> v_pin_hash then
+    raise exception 'รหัส PIN ไม่ถูกต้อง ลองใหม่อีกครั้งนะครับ';
   end if;
 
-  v_input_count := jsonb_array_length(p_assignments);
-  if v_input_count <> v_participant_count then
-    raise exception 'จำนวนผลจับฉลาก (%) ไม่ตรงกับจำนวนผู้เข้าร่วม (%)', v_input_count, v_participant_count;
-  end if;
-
-  -- ตรวจสอบว่าไม่มี ciphertext ว่าง และทุก giver_id ไม่ซ้ำกันและอยู่ในห้องนี้จริง
-  with parsed as (
-    select
-      nullif(trim(elem->>'giver_id'), '')::uuid as giver_id,
-      nullif(trim(elem->>'ciphertext'), '') as ciphertext
-    from jsonb_array_elements(p_assignments) as elem
-  )
-  select
-    count(distinct parsed.giver_id),
-    count(distinct p.id),
-    count(*) filter (where parsed.ciphertext is null or parsed.giver_id is null)
-  into v_distinct_givers, v_matched_givers, v_empty_ciphertexts
-  from parsed
-  left join public.participants p
-    on p.id = parsed.giver_id
-   and p.room_id = p_room_id;
-
-  if v_empty_ciphertexts > 0 then
-    raise exception 'พบข้อมูล ciphertext หรือ giver_id ที่ว่างเปล่า';
-  end if;
-
-  if v_distinct_givers <> v_participant_count or v_matched_givers <> v_participant_count then
-    raise exception 'รายการผู้ให้ต้องตรงกับผู้เข้าร่วมทุกคนในห้องแบบ 1 ต่อ 1';
-  end if;
-
-  insert into public.assignments (giver_id, room_id, ciphertext)
-  select
-    (elem->>'giver_id')::uuid,
-    p_room_id,
-    elem->>'ciphertext'
-  from jsonb_array_elements(p_assignments) as elem;
-
-  update public.rooms
-  set status = 'drawn',
-      drawn_at = now()
-  where id = p_room_id
-  returning * into v_room;
-
-  return v_room;
+  return pgp_sym_decrypt(decode(v_encrypted, 'base64'), p_pin)::jsonb;
 end;
 $$;
 
--- อนุญาตให้ anon / authenticated เรียก RPC ทั้งสองตัวได้
-revoke all on function public.lock_room(uuid, text) from public;
-revoke all on function public.perform_draw(uuid, jsonb) from public;
-grant execute on function public.lock_room(uuid, text) to anon, authenticated;
-grant execute on function public.perform_draw(uuid, jsonb) to anon, authenticated;
+revoke all on function public.create_room_with_participants(text, text, text, text[]) from public;
+revoke all on function public.draw_my_gift(uuid, uuid, text) from public;
+revoke all on function public.view_my_gift(uuid, uuid, text) from public;
+
+grant execute on function public.create_room_with_participants(text, text, text, text[]) to anon, authenticated;
+grant execute on function public.draw_my_gift(uuid, uuid, text) to anon, authenticated;
+grant execute on function public.view_my_gift(uuid, uuid, text) to anon, authenticated;

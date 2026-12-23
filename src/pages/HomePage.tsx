@@ -1,103 +1,84 @@
-import { useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { generateOrganizerToken, sha256Hex } from '../lib/crypto';
-import { createRoom, isSupabaseConfigured } from '../lib/supabase';
-
-export function organizerStorageKey(roomId: string): string {
-  return `secret_santa_org_${roomId}`;
-}
+import { useMemo, useState, type FormEvent } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { createRoomWithParticipants, isSupabaseConfigured } from '../lib/supabase';
 
 export function HomePage() {
   const navigate = useNavigate();
   const [name, setName] = useState('');
+  const [namesText, setNamesText] = useState('');
   const [budget, setBudget] = useState('');
-  const [exchangeDate, setExchangeDate] = useState('');
   const [note, setNote] = useState('');
+  const [showOptions, setShowOptions] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+
+  const parsedNames = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const line of namesText.split(/\r?\n/)) {
+      const clean = line.trim();
+      if (clean && !seen.has(clean)) {
+        seen.add(clean);
+        list.push(clean);
+      }
+    }
+    return list;
+  }, [namesText]);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError('');
 
     if (!name.trim()) {
-      setError('กรุณาตั้งชื่อห้องจับฉลาก');
+      setError('กรุณาตั้งชื่อห้อง');
       return;
     }
 
     setSubmitting(true);
     try {
-      const organizerToken = generateOrganizerToken();
-      const organizerTokenHash = await sha256Hex(organizerToken);
-
-      const room = await createRoom({
+      const roomId = await createRoomWithParticipants({
         name,
         budget,
-        exchangeDate: exchangeDate || null,
         note,
-        organizerTokenHash,
+        names: parsedNames,
       });
-
-      // เก็บรหัสผู้สร้างห้องไว้เฉพาะในเครื่องของผู้สร้างเท่านั้น (ฐานข้อมูลเก็บแค่ SHA-256 hash)
-      try {
-        localStorage.setItem(organizerStorageKey(room.id), organizerToken);
-      } catch {
-        // กรณีเบราว์เซอร์ปิด localStorage ผู้สร้างยังเข้าห้องได้
-      }
-
-      navigate(`/room/${room.id}`, { state: { justCreated: true, organizerToken } });
+      navigate(`/room/${roomId}`, { state: { justCreated: true } });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการสร้างห้อง');
+      setError(err instanceof Error ? err.message : 'สร้างห้องไม่สำเร็จ');
     } finally {
       setSubmitting(false);
     }
   }
 
   return (
-    <div className="space-y-8">
-      {/* Hero */}
-      <section className="rounded-3xl border border-red-100 bg-gradient-to-br from-red-600 via-red-700 to-amber-600 p-6 text-white shadow-lg sm:p-8">
-        <div className="max-w-2xl">
-          <div className="inline-flex items-center gap-1.5 rounded-full bg-white/20 px-3 py-1 text-xs font-semibold backdrop-blur-sm">
-            <span>🎄</span>
-            <span>สวัสดีปีใหม่ · Zero-Knowledge Secret Santa</span>
-          </div>
-          <h1 className="mt-3 text-2xl font-extrabold leading-snug sm:text-4xl">
-            จับฉลากของขวัญปีใหม่
-            <br className="hidden sm:block" /> ที่ไม่มีใครรู้ผล — แม้แต่เจ้าของเว็บ
-          </h1>
-          <p className="mt-3 text-sm leading-relaxed text-red-50 sm:text-base">
-            เข้ารหัสทุกขั้นตอนบนเบราว์เซอร์ของคุณด้วย Web Crypto API
-            ส่งลิงก์เข้ากลุ่ม LINE ให้เพื่อนลงทะเบียนได้ง่ายๆ ไม่มีเซิร์ฟเวอร์กลางแอบดูผลแน่นอน
-          </p>
-        </div>
+    <div className="space-y-6">
+      {/* Compact Hero */}
+      <section className="rounded-3xl bg-gradient-to-br from-red-600 via-red-700 to-amber-600 p-6 text-white shadow-lg sm:p-7">
+        <h1 className="text-2xl font-extrabold leading-snug sm:text-3xl">
+          🎁 จับฉลากของขวัญปีใหม่
+        </h1>
+        <p className="mt-2 text-sm text-red-50 sm:text-base">
+          พิมพ์ชื่อ → ส่งลิงก์เข้า LINE → ทุกคนกดชื่อตัวเองแล้วสุ่มได้เลย!
+          <br className="hidden sm:block" />
+          ไม่ซ้ำกันแน่นอน ไม่มีคนกลาง กลับมาดูผลด้วย PIN 4 หลักได้ตลอด
+        </p>
       </section>
 
       {!isSupabaseConfigured && (
         <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
           <p className="font-bold">⚠️ ยังไม่ได้ตั้งค่าการเชื่อมต่อ Supabase</p>
           <p className="mt-1">
-            กรุณากำหนดค่า <code className="font-mono-safe rounded bg-amber-100 px-1">VITE_SUPABASE_URL</code>{' '}
-            และ <code className="font-mono-safe rounded bg-amber-100 px-1">VITE_SUPABASE_ANON_KEY</code>{' '}
-            ในไฟล์ <code className="font-mono-safe">.env</code> (ดูตัวอย่างใน <code className="font-mono-safe">.env.example</code>)
-            ก่อนสร้างหรือเข้าห้อง
+            กรุณากำหนด <code className="font-mono-safe rounded bg-amber-100 px-1">VITE_SUPABASE_URL</code>{' '}
+            และ <code className="font-mono-safe rounded bg-amber-100 px-1">VITE_SUPABASE_ANON_KEY</code>
           </p>
         </div>
       )}
 
-      {/* Create Room Form */}
-      <section className="rounded-3xl border border-amber-200/80 bg-white p-6 shadow-sm sm:p-8">
-        <div className="mb-5">
-          <h2 className="text-xl font-bold text-stone-800">
-            ✨ สร้างห้องจับฉลากใหม่
-          </h2>
-          <p className="mt-1 text-sm text-stone-600">
-            ผู้สร้างห้องจะเป็นผู้เข้าร่วมธรรมดาเหมือนทุกคน มีสิทธิ์พิเศษอย่างเดียวคือปุ่ม
-            <strong> “ล็อกห้อง”</strong> เมื่อเพื่อนลงทะเบียนครบแล้ว
-          </p>
-        </div>
+      {/* Simple Create Room Form */}
+      <section className="rounded-3xl border border-amber-200/80 bg-white p-6 shadow-sm sm:p-7">
+        <h2 className="text-xl font-bold text-stone-800">สร้างห้องจับฉลาก</h2>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} className="mt-4 space-y-4">
           <div>
             <label htmlFor="room-name" className="block text-sm font-semibold text-stone-700">
               ชื่อห้อง <span className="text-red-600">*</span>
@@ -109,54 +90,73 @@ export function HomePage() {
               maxLength={120}
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="เช่น ปาร์ตี้ปีใหม่แก๊งออฟฟิศ 2027"
-              className="mt-1.5 w-full rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm text-stone-800 outline-none transition focus:border-red-500 focus:ring-2 focus:ring-red-100"
+              placeholder="เช่น ปีใหม่แก๊งเพื่อน 2027"
+              className="mt-1.5 w-full rounded-xl border border-stone-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-red-500 focus:ring-2 focus:ring-red-100"
             />
-          </div>
-
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <label htmlFor="room-budget" className="block text-sm font-semibold text-stone-700">
-                งบประมาณของขวัญ
-              </label>
-              <input
-                id="room-budget"
-                type="text"
-                maxLength={120}
-                value={budget}
-                onChange={(e) => setBudget(e.target.value)}
-                placeholder="เช่น 300 - 500 บาท"
-                className="mt-1.5 w-full rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm text-stone-800 outline-none transition focus:border-red-500 focus:ring-2 focus:ring-red-100"
-              />
-            </div>
-            <div>
-              <label htmlFor="room-date" className="block text-sm font-semibold text-stone-700">
-                วันแลกของขวัญ
-              </label>
-              <input
-                id="room-date"
-                type="date"
-                value={exchangeDate}
-                onChange={(e) => setExchangeDate(e.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm text-stone-800 outline-none transition focus:border-red-500 focus:ring-2 focus:ring-red-100"
-              />
-            </div>
           </div>
 
           <div>
-            <label htmlFor="room-note" className="block text-sm font-semibold text-stone-700">
-              หมายเหตุเพิ่มเติม (ถ้ามี)
-            </label>
+            <div className="flex items-center justify-between">
+              <label htmlFor="room-names" className="block text-sm font-semibold text-stone-700">
+                รายชื่อเพื่อนในห้อง (บรรทัดละ 1 ชื่อ)
+              </label>
+              <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-800">
+                {parsedNames.length} คน
+              </span>
+            </div>
             <textarea
-              id="room-note"
-              rows={3}
-              maxLength={1000}
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder="เช่น ห้ามซื้อของกินหมดอายุไว, ธีมสีแดง-ทอง, เจอกันร้าน..."
-              className="mt-1.5 w-full rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm text-stone-800 outline-none transition focus:border-red-500 focus:ring-2 focus:ring-red-100"
+              id="room-names"
+              rows={5}
+              value={namesText}
+              onChange={(e) => setNamesText(e.target.value)}
+              placeholder={'มิว\nต้น\nแนน\nบอส'}
+              className="mt-1.5 w-full rounded-xl border border-stone-300 bg-white px-4 py-3 text-sm leading-relaxed outline-none transition focus:border-red-500 focus:ring-2 focus:ring-red-100"
             />
+            <p className="mt-1 text-xs text-stone-500">
+              เพิ่มทีหลังในหน้าห้องก็ได้ (ต้องมีอย่างน้อย 3 คนก่อนเริ่มสุ่ม)
+            </p>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setShowOptions((v) => !v)}
+            className="cursor-pointer text-xs font-semibold text-stone-600 underline decoration-stone-300 underline-offset-2 hover:text-red-700"
+          >
+            {showOptions ? '▲ ซ่อนงบประมาณ / หมายเหตุ' : '＋ ใส่งบประมาณหรือหมายเหตุ (ไม่บังคับ)'}
+          </button>
+
+          {showOptions && (
+            <div className="grid gap-3 rounded-2xl border border-stone-200 bg-stone-50/70 p-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor="room-budget" className="block text-xs font-semibold text-stone-700">
+                  งบประมาณ
+                </label>
+                <input
+                  id="room-budget"
+                  type="text"
+                  maxLength={120}
+                  value={budget}
+                  onChange={(e) => setBudget(e.target.value)}
+                  placeholder="เช่น 300 - 500 บาท"
+                  className="mt-1 w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-red-500"
+                />
+              </div>
+              <div>
+                <label htmlFor="room-note" className="block text-xs font-semibold text-stone-700">
+                  หมายเหตุ
+                </label>
+                <input
+                  id="room-note"
+                  type="text"
+                  maxLength={1000}
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="เช่น แลกของวันศุกร์ 18:00 น."
+                  className="mt-1 w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-red-500"
+                />
+              </div>
+            </div>
+          )}
 
           {error && (
             <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
@@ -167,71 +167,29 @@ export function HomePage() {
           <button
             type="submit"
             disabled={submitting || !isSupabaseConfigured}
-            className="w-full cursor-pointer rounded-xl bg-red-600 px-6 py-3 text-base font-bold text-white shadow-md transition hover:bg-red-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-stone-300"
+            className="w-full cursor-pointer rounded-2xl bg-red-600 px-6 py-3.5 text-base font-bold text-white shadow-md transition hover:bg-red-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-stone-300"
           >
-            {submitting ? 'กำลังสร้างห้อง...' : '🎁 สร้างห้องและรับลิงก์เชิญเพื่อน'}
+            {submitting ? 'กำลังสร้างห้อง...' : '🎁 สร้างห้องจับฉลาก'}
           </button>
         </form>
       </section>
 
-      {/* How privacy works diagram */}
-      <section className="rounded-3xl border border-stone-200 bg-white p-6 shadow-sm sm:p-8">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-xl font-bold text-stone-800">
-            🔐 ระบบปกป้องความลับยังไง?
-          </h2>
-          <Link
-            to="/trust"
-            className="text-sm font-semibold text-red-700 underline decoration-red-300 underline-offset-2 hover:text-red-800"
-          >
-            อ่านรายละเอียดเต็ม →
-          </Link>
+      {/* 3-Step Summary */}
+      <section className="grid gap-3 sm:grid-cols-3">
+        <div className="rounded-2xl border border-amber-200 bg-white p-4 text-center shadow-xs">
+          <div className="text-2xl" aria-hidden="true">1️⃣</div>
+          <p className="mt-1.5 text-sm font-bold text-stone-800">พิมพ์ชื่อทุกคน</p>
+          <p className="mt-0.5 text-xs text-stone-600">ไม่ต้องสมัคร ไม่ต้องล็อกอิน</p>
         </div>
-
-        <div className="mt-5 grid gap-3 sm:grid-cols-4">
-          <div className="relative rounded-2xl border border-amber-200 bg-amber-50/70 p-4 text-center">
-            <div className="text-3xl" aria-hidden="true">🔑</div>
-            <p className="mt-2 text-xs font-bold uppercase tracking-wide text-amber-800">
-              ขั้นที่ 1
-            </p>
-            <p className="mt-1 text-sm font-bold text-stone-800">สร้างกุญแจส่วนตัว</p>
-            <p className="mt-1 text-xs leading-relaxed text-stone-600">
-              เบราว์เซอร์สร้างคู่กุญแจ RSA-2048 แล้วล็อกกุญแจลับด้วยรหัสผ่านของคุณก่อนอัปโหลด
-            </p>
-          </div>
-
-          <div className="relative rounded-2xl border border-red-200 bg-red-50/70 p-4 text-center">
-            <div className="text-3xl" aria-hidden="true">🔀</div>
-            <p className="mt-2 text-xs font-bold uppercase tracking-wide text-red-800">
-              ขั้นที่ 2
-            </p>
-            <p className="mt-1 text-sm font-bold text-stone-800">สุ่มเป็นวงจรเดียว</p>
-            <p className="mt-1 text-xs leading-relaxed text-stone-600">
-              ใช้อัลกอริทึม Sattolo รับประกันว่าไม่มีใครจับได้ตัวเอง และสุ่มได้ครั้งเดียวเท่านั้น
-            </p>
-          </div>
-
-          <div className="relative rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 text-center">
-            <div className="text-3xl" aria-hidden="true">📦</div>
-            <p className="mt-2 text-xs font-bold uppercase tracking-wide text-emerald-800">
-              ขั้นที่ 3
-            </p>
-            <p className="mt-1 text-sm font-bold text-stone-800">ส่งเฉพาะซองปิดผนึก</p>
-            <p className="mt-1 text-xs leading-relaxed text-stone-600">
-              ผลของแต่ละคนถูกเข้ารหัสด้วยแม่กุญแจของคนนั้น ฐานข้อมูลเห็นแค่รหัสลับที่อ่านไม่ออก
-            </p>
-          </div>
-
-          <div className="relative rounded-2xl border border-sky-200 bg-sky-50/70 p-4 text-center">
-            <div className="text-3xl" aria-hidden="true">🎉</div>
-            <p className="mt-2 text-xs font-bold uppercase tracking-wide text-sky-800">
-              ขั้นที่ 4
-            </p>
-            <p className="mt-1 text-sm font-bold text-stone-800">เปิดดูได้แค่ของตัวเอง</p>
-            <p className="mt-1 text-xs leading-relaxed text-stone-600">
-              กรอกรหัสผ่านจากเครื่องไหนก็ได้เพื่อเปิดซองของตัวเอง เจ้าของเว็บไม่มีทางเปิดดูได้เลย
-            </p>
-          </div>
+        <div className="rounded-2xl border border-red-200 bg-white p-4 text-center shadow-xs">
+          <div className="text-2xl" aria-hidden="true">2️⃣</div>
+          <p className="mt-1.5 text-sm font-bold text-stone-800">ส่งลิงก์เข้า LINE</p>
+          <p className="mt-0.5 text-xs text-stone-600">กดเปิดได้ทันทีในแอป LINE</p>
+        </div>
+        <div className="rounded-2xl border border-emerald-200 bg-white p-4 text-center shadow-xs">
+          <div className="text-2xl" aria-hidden="true">3️⃣</div>
+          <p className="mt-1.5 text-sm font-bold text-stone-800">กดชื่อตัวเองแล้วสุ่ม</p>
+          <p className="mt-0.5 text-xs text-stone-600">ตั้ง PIN 4 หลักไว้กลับมาดูใหม่</p>
         </div>
       </section>
     </div>

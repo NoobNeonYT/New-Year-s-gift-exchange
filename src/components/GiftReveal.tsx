@@ -1,9 +1,9 @@
 import { useEffect, useState, type CSSProperties } from 'react';
-import type { AssignmentPayload } from '../lib/crypto';
 
 interface GiftRevealProps {
   giverName: string;
-  result: AssignmentPayload;
+  recipientName: string;
+  recipientWishlist: string;
   onHide: () => void;
 }
 
@@ -19,22 +19,28 @@ const CONFETTI_ITEMS: Array<{ emoji: string; tx: string; ty: string; rot: string
   { emoji: '🎀', tx: '40px', ty: '-100px', rot: '110deg' },
 ];
 
-export function GiftReveal({ giverName, result, onHide }: GiftRevealProps) {
+export function GiftReveal({
+  giverName,
+  recipientName,
+  recipientWishlist,
+  onHide,
+}: GiftRevealProps) {
   const [stage, setStage] = useState<'shaking' | 'opening' | 'revealed'>('shaking');
 
   useEffect(() => {
-    const t1 = window.setTimeout(() => setStage('opening'), 750);
-    const t2 = window.setTimeout(() => setStage('revealed'), 1400);
+    setStage('shaking');
+    const t1 = window.setTimeout(() => setStage('opening'), 650);
+    const t2 = window.setTimeout(() => setStage('revealed'), 1250);
     return () => {
       window.clearTimeout(t1);
       window.clearTimeout(t2);
     };
-  }, [result.recipientId]);
+  }, [giverName, recipientName]);
 
   if (stage !== 'revealed') {
     return (
       <div className="relative overflow-hidden rounded-3xl border-2 border-amber-300 bg-gradient-to-b from-red-50 via-amber-50 to-white px-6 py-12 text-center shadow-lg">
-        <p className="mb-6 text-sm font-medium text-red-700">
+        <p className="mb-6 text-sm font-semibold text-red-700">
           กำลังเปิดกล่องของขวัญของ {giverName}...
         </p>
 
@@ -60,7 +66,6 @@ export function GiftReveal({ giverName, result, onHide }: GiftRevealProps) {
           <div
             className={`relative h-28 w-28 ${stage === 'shaking' ? 'animate-gift-shake' : ''}`}
           >
-            {/* ฝากล่อง */}
             <div
               className={`absolute inset-x-0 top-0 z-10 h-9 rounded-lg border-2 border-red-800 bg-gradient-to-r from-red-500 to-red-600 shadow-md ${
                 stage === 'opening' ? 'animate-gift-lid-open' : ''
@@ -72,17 +77,12 @@ export function GiftReveal({ giverName, result, onHide }: GiftRevealProps) {
               </div>
             </div>
 
-            {/* ตัวกล่อง */}
             <div className="absolute inset-x-2 bottom-0 top-7 overflow-hidden rounded-b-xl border-2 border-red-800 bg-gradient-to-b from-red-600 to-red-700 shadow-inner">
               <div className="mx-auto h-full w-5 bg-amber-300" />
               <div className="absolute inset-x-0 top-1/2 h-4 -translate-y-1/2 bg-amber-300/90" />
             </div>
           </div>
         </div>
-
-        <p className="mt-4 text-xs text-stone-500">
-          ถอดรหัสสำเร็จในเครื่องของคุณแล้ว
-        </p>
       </div>
     );
   }
@@ -93,36 +93,32 @@ export function GiftReveal({ giverName, result, onHide }: GiftRevealProps) {
         🎉
       </div>
       <p className="text-sm font-medium text-stone-600">
-        {giverName} จับได้ของขวัญให้...
+        {giverName} ต้องซื้อของขวัญให้...
       </p>
       <h3 className="mt-2 break-words text-3xl font-extrabold text-red-700 sm:text-4xl">
-        {result.recipientName}
+        {recipientName}
       </h3>
 
-      <div className="mx-auto mt-5 max-w-md rounded-2xl border border-amber-200 bg-white/90 p-4 text-left shadow-sm">
-        <p className="text-xs font-semibold text-amber-800">
-          📝 ของที่อยากได้ / คำใบ้ (Wishlist)
-        </p>
-        <p className="mt-1 whitespace-pre-wrap break-words text-sm text-stone-700">
-          {result.recipientWishlist.trim()
-            ? result.recipientWishlist
-            : 'ไม่ได้ระบุของที่อยากได้ — ลองเลือกของขวัญเซอร์ไพรส์เลย!'}
-        </p>
-      </div>
+      {recipientWishlist.trim() && (
+        <div className="mx-auto mt-5 max-w-md rounded-2xl border border-amber-200 bg-white/90 p-4 text-left shadow-sm">
+          <p className="text-xs font-semibold text-amber-800">📝 ของที่อยากได้</p>
+          <p className="mt-1 whitespace-pre-wrap break-words text-sm text-stone-700">
+            {recipientWishlist}
+          </p>
+        </div>
+      )}
 
       <p className="mt-5 text-xs text-stone-500">
-        🤫 อย่าแคปหน้าจอส่งผิดกลุ่มแชตนะ! ผลลัพธ์นี้แสดงเฉพาะในหน้าจอของคุณเท่านั้น
+        🤫 อย่าแคปหน้าจอส่งผิดกลุ่มแชตนะ! กลับมาดูใหม่ได้ตลอดด้วยรหัส PIN 4 หลักของคุณ
       </p>
 
-      <div className="mt-5 flex justify-center">
-        <button
-          type="button"
-          onClick={onHide}
-          className="cursor-pointer rounded-full border border-stone-300 bg-white px-5 py-2 text-sm font-semibold text-stone-700 shadow-sm transition hover:bg-stone-50 active:scale-95"
-        >
-          🔒 ซ่อนผลจับฉลาก
-        </button>
-      </div>
+      <button
+        type="button"
+        onClick={onHide}
+        className="mt-5 cursor-pointer rounded-full border border-stone-300 bg-white px-6 py-2.5 text-sm font-bold text-stone-700 shadow-xs transition hover:bg-stone-50 active:scale-95"
+      >
+        ปิดหน้าต่าง
+      </button>
     </div>
   );
 }

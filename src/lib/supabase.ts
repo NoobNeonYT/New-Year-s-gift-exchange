@@ -1,5 +1,4 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import type { EncryptedAssignmentInput } from './draw';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL?.trim() || '';
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim() || '';
@@ -15,54 +14,30 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
     })
   : null;
 
-export type RoomStatus = 'open' | 'locked' | 'drawn';
+export type RoomStatus = 'open' | 'drawing' | 'completed';
 
 export interface Room {
   id: string;
   name: string;
   budget: string;
-  exchange_date: string | null;
   note: string;
   status: RoomStatus;
-  organizer_token_hash: string;
   created_at: string;
-  drawn_at: string | null;
 }
 
 export interface Participant {
   id: string;
   room_id: string;
   display_name: string;
-  public_key: string;
-  wrapped_private_key: string;
-  salt: string;
-  iv: string;
   wishlist: string;
+  has_drawn: boolean;
+  drawn_at: string | null;
   created_at: string;
 }
 
-export interface Assignment {
-  giver_id: string;
-  room_id: string;
-  ciphertext: string;
-}
-
-export interface CreateRoomInput {
-  name: string;
-  budget: string;
-  exchangeDate: string | null;
-  note: string;
-  organizerTokenHash: string;
-}
-
-export interface JoinRoomInput {
-  roomId: string;
-  displayName: string;
-  publicKey: string;
-  wrappedPrivateKey: string;
-  salt: string;
-  iv: string;
-  wishlist: string;
+export interface GiftResult {
+  recipientName: string;
+  recipientWishlist: string;
 }
 
 function requireClient(): SupabaseClient {
@@ -74,25 +49,24 @@ function requireClient(): SupabaseClient {
   return supabase;
 }
 
-export async function createRoom(input: CreateRoomInput): Promise<Room> {
+export async function createRoomWithParticipants(input: {
+  name: string;
+  budget?: string;
+  note?: string;
+  names: string[];
+}): Promise<string> {
   const client = requireClient();
-  const { data, error } = await client
-    .from('rooms')
-    .insert({
-      name: input.name.trim(),
-      budget: input.budget.trim(),
-      exchange_date: input.exchangeDate || null,
-      note: input.note.trim(),
-      status: 'open',
-      organizer_token_hash: input.organizerTokenHash,
-    })
-    .select()
-    .single();
+  const { data, error } = await client.rpc('create_room_with_participants', {
+    p_name: input.name.trim(),
+    p_budget: (input.budget ?? '').trim(),
+    p_note: (input.note ?? '').trim(),
+    p_names: input.names,
+  });
 
-  if (error) {
-    throw new Error(`สร้างห้องไม่สำเร็จ: ${error.message}`);
+  if (error || !data) {
+    throw new Error(error?.message || 'สร้างห้องไม่สำเร็จ');
   }
-  return data as Room;
+  return data as string;
 }
 
 export async function getRoom(roomId: string): Promise<Room | null> {
@@ -118,79 +92,80 @@ export async function getParticipants(roomId: string): Promise<Participant[]> {
     .order('created_at', { ascending: true });
 
   if (error) {
-    throw new Error(`โหลดรายชื่อผู้เข้าร่วมไม่สำเร็จ: ${error.message}`);
+    throw new Error(`โหลดรายชื่อไม่สำเร็จ: ${error.message}`);
   }
   return (data ?? []) as Participant[];
 }
 
-export async function joinRoom(input: JoinRoomInput): Promise<Participant> {
+export async function addParticipant(input: {
+  roomId: string;
+  displayName: string;
+  wishlist?: string;
+}): Promise<Participant> {
   const client = requireClient();
   const { data, error } = await client
     .from('participants')
     .insert({
       room_id: input.roomId,
       display_name: input.displayName.trim(),
-      public_key: input.publicKey,
-      wrapped_private_key: input.wrappedPrivateKey,
-      salt: input.salt,
-      iv: input.iv,
-      wishlist: input.wishlist.trim(),
+      wishlist: (input.wishlist ?? '').trim(),
     })
     .select()
     .single();
 
   if (error) {
     if (error.code === '23505') {
-      throw new Error('มีคนใช้ชื่อนี้ในห้องแล้ว กรุณาใช้ชื่ออื่นหรือเพิ่มชื่อเล่น');
+      throw new Error('มีชื่อนี้อยู่ในห้องแล้ว');
     }
-    throw new Error(`เข้าร่วมห้องไม่สำเร็จ: ${error.message}`);
+    throw new Error(`เพิ่มชื่อไม่สำเร็จ: ${error.message}`);
   }
   return data as Participant;
 }
 
-export async function lockRoom(roomId: string, organizerToken: string): Promise<Room> {
+export async function removeParticipant(participantId: string): Promise<void> {
   const client = requireClient();
-  const { data, error } = await client.rpc('lock_room', {
-    p_room_id: roomId,
-    p_organizer_token: organizerToken,
-  });
+  const { error } = await client
+    .from('participants')
+    .delete()
+    .eq('id', participantId);
 
   if (error) {
-    throw new Error(error.message || 'ล็อกห้องไม่สำเร็จ');
+    throw new Error(`ลบชื่อไม่สำเร็จ: ${error.message}`);
   }
-  return data as Room;
 }
 
-export async function performDraw(
+export async function drawMyGift(
   roomId: string,
-  assignments: EncryptedAssignmentInput[]
-): Promise<Room> {
+  participantId: string,
+  pin: string
+): Promise<GiftResult> {
   const client = requireClient();
-  const { data, error } = await client.rpc('perform_draw', {
+  const { data, error } = await client.rpc('draw_my_gift', {
     p_room_id: roomId,
-    p_assignments: assignments,
+    p_participant_id: participantId,
+    p_pin: pin,
   });
 
-  if (error) {
-    throw new Error(error.message || 'บันทึกผลจับฉลากไม่สำเร็จ');
+  if (error || !data) {
+    throw new Error(error?.message || 'สุ่มจับฉลากไม่สำเร็จ');
   }
-  return data as Room;
+  return data as GiftResult;
 }
 
-export async function getAssignmentForGiver(
+export async function viewMyGift(
   roomId: string,
-  giverId: string
-): Promise<Assignment | null> {
+  participantId: string,
+  pin: string
+): Promise<GiftResult> {
   const client = requireClient();
-  const { data, error } = await client
-    .from('assignments')
-    .select('*')
-    .eq('room_id', roomId)
-    .eq('giver_id', giverId)
-    .maybeSingle();
+  const { data, error } = await client.rpc('view_my_gift', {
+    p_room_id: roomId,
+    p_participant_id: participantId,
+    p_pin: pin,
+  });
 
-  if (error) {
-    throw new Error(`โหลดผลจับฉลากไม่สำเร็จ: ${error.message}`);
+  if (error || !data) {
+    throw new Error(error?.message || 'รหัส PIN ไม่ถูกต้อง');
   }
-  return (data as Assignment | null) ?? null;
+  return data as GiftResult;
 }
