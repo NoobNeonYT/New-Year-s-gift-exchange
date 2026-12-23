@@ -58,7 +58,7 @@ export function HomePage() {
           🎁 จับฉลากของขวัญปีใหม่
         </h1>
         <p className="mt-2 text-sm text-red-50 sm:text-base">
-          พิมพ์ชื่อ → ส่งลิงก์เข้า LINE → ทุกคนกดชื่อตัวเองแล้วสุ่มได้เลย!
+          พิมพ์ชื่อ → แชร์ลิงก์ให้เพื่อน → ทุกคนกดชื่อตัวเองแล้วสุ่มได้เลย!
           <br className="hidden sm:block" />
           ไม่ซ้ำกันแน่นอน ไม่มีคนกลาง กลับมาดูผลด้วย PIN 4 หลักได้ตลอด
         </p>
@@ -183,8 +183,8 @@ export function HomePage() {
         </div>
         <div className="rounded-2xl border border-red-200 bg-white p-4 text-center shadow-xs">
           <div className="text-2xl" aria-hidden="true">2️⃣</div>
-          <p className="mt-1.5 text-sm font-bold text-stone-800">ส่งลิงก์เข้า LINE</p>
-          <p className="mt-0.5 text-xs text-stone-600">กดเปิดได้ทันทีในแอป LINE</p>
+          <p className="mt-1.5 text-sm font-bold text-stone-800">แชร์ให้เพื่อน</p>
+          <p className="mt-0.5 text-xs text-stone-600">คัดลอกลิงก์ส่งในแชตได้เลย</p>
         </div>
         <div className="rounded-2xl border border-emerald-200 bg-white p-4 text-center shadow-xs">
           <div className="text-2xl" aria-hidden="true">3️⃣</div>

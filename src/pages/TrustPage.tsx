@@ -35,9 +35,9 @@ export function TrustPage() {
             ถูกปิดสิทธิ์ด้วย Row Level Security แบบไม่มี policy ใดๆ เลย ไม่มีใครดึงรายชื่อคู่ทั้งหมดผ่านเว็บหรือ API ได้
           </li>
           <li className="rounded-2xl bg-sky-50/70 p-4">
-            <strong className="text-sky-900">4. ใช้ได้ใน LINE ทันที ไม่ต้องล็อกอิน</strong>
+            <strong className="text-sky-900">4. แชร์ให้เพื่อนเปิดได้ทันที ไม่ต้องล็อกอิน</strong>
             <br />
-            ไม่ต้องเชื่อมบัญชี Google (ซึ่งเบราว์เซอร์ในแอป LINE มักบล็อก) เปิดลิงก์กดชื่อตัวเองใส่ PIN กลับมาดูผลใหม่ได้จากทุกเครื่อง
+            ไม่ต้องเชื่อมบัญชี Google เปิดลิงก์กดชื่อตัวเองใส่ PIN กลับมาดูผลใหม่ได้จากทุกเครื่อง
           </li>
         </ul>
       </section>

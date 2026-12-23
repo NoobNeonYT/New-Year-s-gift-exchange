@@ -75,7 +75,7 @@ export function RoomPage() {
       setCopiedLink(true);
       window.setTimeout(() => setCopiedLink(false), 2500);
     } catch {
-      window.prompt('คัดลอกลิงก์นี้ส่งเข้ากลุ่ม LINE:', shareUrl);
+      window.prompt('คัดลอกลิงก์นี้เพื่อแชร์ให้เพื่อน:', shareUrl);
     }
   }
 
@@ -216,7 +216,7 @@ export function RoomPage() {
             onClick={() => void handleCopyLink()}
             className="flex-1 cursor-pointer rounded-2xl bg-emerald-600 px-4 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-700 active:scale-[0.99]"
           >
-            {copiedLink ? '✅ คัดลอกลิงก์แล้ว! เอาไปวางใน LINE ได้เลย' : '📲 คัดลอกลิงก์ส่งเข้า LINE'}
+            {copiedLink ? '✅ คัดลอกลิงก์แล้ว! แชร์ให้เพื่อนได้เลย' : '📲 คัดลอกลิงก์แชร์ให้เพื่อน'}
           </button>
           <button
             type="button"
